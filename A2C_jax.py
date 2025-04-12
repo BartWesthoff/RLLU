@@ -120,6 +120,9 @@ def collect_rollout_with_scan(actor_critic_apply, params, obs, env_state, key, n
             
         next_state = jax.tree_map(select, next_state, reset_state)
         
+        jax.debug.print(str(done))
+        
+
         next_carry = (next_obs, next_state, key)
         rollout_data = {
             "obs": obs, "action": action, "reward": reward, "done": done,
