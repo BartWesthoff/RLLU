@@ -169,8 +169,6 @@ if __name__ == '__main__':
     # Record timesteps and metrics for each run.
     run_episode_timesteps = []
     run_episode_rewards = []
-    run_loss_timesteps = []
-    run_losses = []
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     for run in range(config["NUM_RUNS"]):
@@ -178,11 +176,6 @@ if __name__ == '__main__':
         ep_ts, ep_rewards, ls_ts, ls = train(device=device)
         run_episode_timesteps.append(ep_ts)
         run_episode_rewards.append(ep_rewards)
-        run_loss_timesteps.append(ls_ts)
-        run_losses.append(ls)
-
-    avg_loss_ts = np.mean(np.stack(run_loss_timesteps), axis=0)
-    avg_losses = np.mean(np.stack(run_losses), axis=0)
 
     all_ep_ts = np.concatenate(run_episode_timesteps)
     all_ep_rewards = np.concatenate(run_episode_rewards)
@@ -194,35 +187,12 @@ if __name__ == '__main__':
     smoothed_ep_ts = lowess_ep[:, 0]
     smoothed_ep_rewards = lowess_ep[:, 1]
 
-    sorted_loss_ts = avg_loss_ts  
-    sorted_losses = avg_losses   
-
-    # Apply LOWESS smoothing to losses.
-    lowess_loss = sm.nonparametric.lowess(sorted_losses, sorted_loss_ts, frac=0.1)
-    smoothed_loss_ts = lowess_loss[:, 0]
-    smoothed_losses = lowess_loss[:, 1]
-
     plt.figure(figsize=(12, 6))
 
-    # Subfigure 1: Episode Returns vs Timesteps.
-    plt.subplot(1, 2, 1)
-    plt.plot(sorted_ep_ts, sorted_ep_rewards, 'o', alpha=0.4, label="Raw Episode Data")
+    # plt.plot(sorted_ep_ts, sorted_ep_rewards, 'o', alpha=0.4, label="Raw Episode Data")
     plt.plot(smoothed_ep_ts, smoothed_ep_rewards, color='red', linewidth=2, label="LOWESS Smoothed")
     plt.xlabel("Timesteps")
     plt.ylabel("Episode Return")
     plt.title("Episode Returns vs Timesteps")
     plt.legend()
     plt.grid(True)
-
-    # Subfigure 2: Loss vs Timesteps.
-    plt.subplot(1, 2, 2)
-    plt.plot(sorted_loss_ts, sorted_losses, 'o', alpha=0.4, label="Raw Loss Data")
-    plt.plot(smoothed_loss_ts, smoothed_losses, color='blue', linewidth=2, label="LOWESS Smoothed")
-    plt.xlabel("Timesteps")
-    plt.ylabel("Loss")
-    plt.title("Loss vs Timesteps")
-    plt.legend()
-    plt.grid(True)
-
-    plt.tight_layout()
-    plt.show()
