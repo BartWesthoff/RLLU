@@ -6,6 +6,7 @@ from torch.distributions.categorical import Categorical
 import numpy as np
 import gymnasium as gym
 import matplotlib.pyplot as plt
+import statsmodels.api as sm
 
 # Actor-Critic Network class
 class ActorCriticNetwork(nn.Module):
@@ -91,30 +92,38 @@ def train(device='cpu'):
 
     obs, _ = envs.reset()
     num_updates = int(config['NUM_TIMESTEPS'] // (config['N_STEPS'] * config['NUM_ENVS']))
+    steps_per_update = config['N_STEPS'] * config['NUM_ENVS']
+    
+    episode_rewards = []
+    episode_timesteps = []
+    losses = []        
+    loss_timesteps = []  
 
     running_reward = np.zeros(config['NUM_ENVS'], dtype=np.float32)
-    episode_rewards = []
-    losses = []  # <-- Record losses for each update
 
     for update in range(num_updates):
         rollout, obs, last_value = collect_rollout(envs, model, obs, device, config['N_STEPS'])
 
         for t in range(config['N_STEPS']):
-            step_rewards = rollout["rewards"][t]    
-            step_dones = rollout["dones"][t]      
+            step_rewards = rollout["rewards"][t]
+            step_dones = rollout["dones"][t]
 
             running_reward += step_rewards
 
+            global_timestep = (update + 1) * steps_per_update
             for i in range(config['NUM_ENVS']):
                 if step_dones[i]:
                     episode_rewards.append(running_reward[i])
+                    episode_timesteps.append(global_timestep)
                     running_reward[i] = 0.0  # reset for that env
 
+        # Compute advantages and returns using GAE.
         advantages, returns = compute_gae(
             torch.tensor(rollout['rewards'], dtype=torch.float32),
             torch.tensor(rollout['values'], dtype=torch.float32),
             torch.tensor(rollout['dones'], dtype=torch.float32),
-            torch.tensor(last_value, dtype=torch.float32)
+            torch.tensor(last_value, dtype=torch.float32),
+            config["GAMMA"], config["LAMBDA"]
         )
 
         logits, values = model(torch.tensor(rollout['obs'].reshape(-1, obs_dim), dtype=torch.float32).to(device))
@@ -132,8 +141,9 @@ def train(device='cpu'):
         loss.backward()
         optimizer.step()
 
-        # Append the loss for this update.
+        # Record loss and its corresponding global timestep.
         losses.append(loss.item())
+        loss_timesteps.append((update + 1) * steps_per_update)
 
         if update % 100 == 0:
             print(f"Update {update}, Loss: {loss.item():.4f}, Episodes Collected: {len(episode_rewards)}")
@@ -142,54 +152,77 @@ def train(device='cpu'):
     print("Training completed!")
     print(f"Collected {len(episode_rewards)} total episodes.")
 
-    return episode_rewards, losses
+    return episode_timesteps, episode_rewards, loss_timesteps, losses
 
 if __name__ == '__main__':
     config = {
         "ENV_NAME": "CartPole-v1",
         "NUM_TIMESTEPS": int(1e6),
-        "NUM_RUNS": 3,
+        "NUM_RUNS": 5,
         "N_STEPS": 5,
         "NUM_ENVS": 16,
-        "LEARNING_RATE": 1e-3
+        "LEARNING_RATE": 1e-3,
+        "GAMMA": 0.99,
+        "LAMBDA": 0.95
     }
 
-    reward_list = []
-    loss_list = []  # To store losses per run
+    # Record timesteps and metrics for each run.
+    run_episode_timesteps = []
+    run_episode_rewards = []
+    run_loss_timesteps = []
+    run_losses = []
 
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
     for run in range(config["NUM_RUNS"]):
         print(f"\nStarting Run {run + 1}")
-        episode_rewards, losses = train(device=device)
-        reward_list.append(episode_rewards)
-        loss_list.append(losses)
+        ep_ts, ep_rewards, ls_ts, ls = train(device=device)
+        run_episode_timesteps.append(ep_ts)
+        run_episode_rewards.append(ep_rewards)
+        run_loss_timesteps.append(ls_ts)
+        run_losses.append(ls)
 
-    # For the sake of plotting, you might choose to average losses across the runs.
-    # Here I'll compute the average loss at each update over the runs.
-    # First, ensure that every run recorded the same number of loss entries.
-    num_updates = min(len(losses) for losses in loss_list)
-    avg_losses = [np.mean([run_losses[i] for run_losses in loss_list]) for i in range(num_updates)]
-    avg_rewards = [float(sum(col))/len(col) for col in zip(*reward_list)]
+    avg_loss_ts = np.mean(np.stack(run_loss_timesteps), axis=0)
+    avg_losses = np.mean(np.stack(run_losses), axis=0)
 
-    # Plot episode rewards for one of the runs (or process them as you prefer)
-    plt.figure(figsize=(12, 5))
+    all_ep_ts = np.concatenate(run_episode_timesteps)
+    all_ep_rewards = np.concatenate(run_episode_rewards)
+    sort_idx = np.argsort(all_ep_ts)
+    sorted_ep_ts = all_ep_ts[sort_idx]
+    sorted_ep_rewards = all_ep_rewards[sort_idx]
+
+    lowess_ep = sm.nonparametric.lowess(sorted_ep_rewards, sorted_ep_ts, frac=0.1)
+    smoothed_ep_ts = lowess_ep[:, 0]
+    smoothed_ep_rewards = lowess_ep[:, 1]
+
+    sorted_loss_ts = avg_loss_ts  
+    sorted_losses = avg_losses   
+
+    # Apply LOWESS smoothing to losses.
+    lowess_loss = sm.nonparametric.lowess(sorted_losses, sorted_loss_ts, frac=0.1)
+    smoothed_loss_ts = lowess_loss[:, 0]
+    smoothed_losses = lowess_loss[:, 1]
+
+    plt.figure(figsize=(12, 6))
+
+    # Subfigure 1: Episode Returns vs Timesteps.
     plt.subplot(1, 2, 1)
-    # Flatten the reward list for plotting
-    plt.plot(avg_rewards)
-    plt.xlabel("Episode")
-    plt.ylabel("Total Reward")
-    plt.title("Episode Returns over Time")
+    plt.plot(sorted_ep_ts, sorted_ep_rewards, 'o', alpha=0.4, label="Raw Episode Data")
+    plt.plot(smoothed_ep_ts, smoothed_ep_rewards, color='red', linewidth=2, label="LOWESS Smoothed")
+    plt.xlabel("Timesteps")
+    plt.ylabel("Episode Return")
+    plt.title("Episode Returns vs Timesteps")
+    plt.legend()
     plt.grid(True)
 
-    # Plot the average losses over updates.
+    # Subfigure 2: Loss vs Timesteps.
     plt.subplot(1, 2, 2)
-    plt.plot(avg_losses)
-    plt.xlabel("Update")
+    plt.plot(sorted_loss_ts, sorted_losses, 'o', alpha=0.4, label="Raw Loss Data")
+    plt.plot(smoothed_loss_ts, smoothed_losses, color='blue', linewidth=2, label="LOWESS Smoothed")
+    plt.xlabel("Timesteps")
     plt.ylabel("Loss")
-    plt.title("Loss over Time")
+    plt.title("Loss vs Timesteps")
+    plt.legend()
     plt.grid(True)
 
     plt.tight_layout()
     plt.show()
-
-
