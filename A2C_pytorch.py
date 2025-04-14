@@ -1,28 +1,14 @@
 import torch
-import torch.nn as nn
 import torch.optim as optim
 import torch.nn.functional as F
 from torch.distributions.categorical import Categorical
 import numpy as np
 import gymnasium as gym
-import matplotlib.pyplot as plt
 
-# Actor-Critic Network class
-class ActorCriticNetwork(nn.Module):
-    def __init__(self, input_dim, action_dim):
-        super().__init__()
-        self.fc1 = nn.Linear(input_dim, 64)
-        self.fc2 = nn.Linear(64, 64)
+# Custom network class and training classes
+from AC_network import ActorCriticNetwork
+from AC_trainer import Trainer
 
-        self.policy_head = nn.Linear(64, action_dim)
-        self.value_head = nn.Linear(64, 1)
-
-    def forward(self, x):
-        x = F.relu(self.fc1(x))
-        x = F.relu(self.fc2(x))
-        logits = self.policy_head(x)
-        value = self.value_head(x).squeeze(-1)
-        return logits, value
 
 # GAE computation
 def compute_gae(rewards, values, dones, last_value, gamma=0.99, lam=0.95):
@@ -81,7 +67,7 @@ def collect_rollout(envs, model, obs, device, n_steps=5):
     return rollout, obs, last_value
 
 # Training loop
-def train(device='cpu'):
+def train_a2c(device='cpu'):
     envs = gym.make_vec(config['ENV_NAME'], num_envs=config['NUM_ENVS'], vectorization_mode="sync")
     obs_dim = envs.single_observation_space.shape[0]
     action_dim = envs.single_action_space.n
@@ -154,42 +140,8 @@ if __name__ == '__main__':
         "LEARNING_RATE": 1e-3
     }
 
-    reward_list = []
-    loss_list = []  # To store losses per run
-
-    device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    for run in range(config["NUM_RUNS"]):
-        print(f"\nStarting Run {run + 1}")
-        episode_rewards, losses = train(device=device)
-        reward_list.append(episode_rewards)
-        loss_list.append(losses)
-
-    # For the sake of plotting, you might choose to average losses across the runs.
-    # Here I'll compute the average loss at each update over the runs.
-    # First, ensure that every run recorded the same number of loss entries.
-    num_updates = min(len(losses) for losses in loss_list)
-    avg_losses = [np.mean([run_losses[i] for run_losses in loss_list]) for i in range(num_updates)]
-    avg_rewards = [float(sum(col))/len(col) for col in zip(*reward_list)]
-
-    # Plot episode rewards for one of the runs (or process them as you prefer)
-    plt.figure(figsize=(12, 5))
-    plt.subplot(1, 2, 1)
-    # Flatten the reward list for plotting
-    plt.plot(avg_rewards)
-    plt.xlabel("Episode")
-    plt.ylabel("Total Reward")
-    plt.title("Episode Returns over Time")
-    plt.grid(True)
-
-    # Plot the average losses over updates.
-    plt.subplot(1, 2, 2)
-    plt.plot(avg_losses)
-    plt.xlabel("Update")
-    plt.ylabel("Loss")
-    plt.title("Loss over Time")
-    plt.grid(True)
-
-    plt.tight_layout()
-    plt.show()
+    trainer = Trainer(train_fn=train_ac, config=config)
+    trainer.run()
+    trainer.analyze_and_plot()
 
 
