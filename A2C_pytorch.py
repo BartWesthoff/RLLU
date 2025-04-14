@@ -88,6 +88,7 @@ def collect_rollout(envs, model, obs, device, n_steps=5):
 # Training loop
 def train(device='cpu'):
     envs = gym.make_vec(config['ENV_NAME'], num_envs=config['NUM_ENVS'], vectorization_mode="sync")
+    
     obs_dim = envs.single_observation_space.shape[0]
     action_dim = envs.single_action_space.n
 
@@ -174,8 +175,8 @@ if __name__ == '__main__':
     # Record timesteps and metrics for each run.
     run_episode_timesteps = []
     run_episode_rewards = []
-
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
+
     for run in range(config["NUM_RUNS"]):
         print(f"\nStarting Run {run + 1}")
         ep_ts, ep_rewards, ls_ts, ls = train(device=device)
@@ -194,7 +195,6 @@ if __name__ == '__main__':
 
     plt.figure(figsize=(12, 6))
 
-    # plt.plot(sorted_ep_ts, sorted_ep_rewards, 'o', alpha=0.4, label="Raw Episode Data")
     plt.plot(smoothed_ep_ts, smoothed_ep_rewards, color='red', linewidth=2, label="LOWESS Smoothed")
     plt.xlabel("Timesteps")
     plt.ylabel("Episode Return")
