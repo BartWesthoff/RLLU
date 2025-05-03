@@ -2,9 +2,11 @@ import os
 import numpy as np
 import torch as T
 import torch.nn as nn
+from torch.nn.functional import mse_loss
 import torch.optim as optim
 from torch.distributions.categorical import Categorical
-
+# engeinering trics normalize
+# geen frameskipping/stacking want het is geen atari omgeving met foto's
 class PPOMemory:
     def __init__(self, batch_size):
         self.states = []
@@ -134,62 +136,70 @@ class Agent:
 
     def choose_action(self, observation):
         state = T.tensor(np.array(observation)[None, :], dtype=T.float32).to(self.device)
-        dist = self.actor(state)
-        value = self.critic(state)
+        with T.no_grad():
+            dist = self.actor(state)
+            value = self.critic(state)
+
         action = dist.sample()
 
         probs = T.squeeze(dist.log_prob(action)).item()
         action = T.squeeze(action).item()
         value = T.squeeze(value).item()
         return action, probs, value
+    
+    def compute_gae(self, rewards, values, dones):
+        advantages = T.zeros_like(rewards).to(self.device)
+        gae = 0
+        for t in reversed(range(len(rewards))):
+            delta = rewards[t] + self.gamma * values[t + 1] * (1.0 - dones[t]) - values[t]
+            gae = delta + self.gamma * self.gae_lambda * (1.0 - dones[t]) * gae
+            advantages[t] = gae
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8) # TOOD report Normalize is een engineering trick
+
+        return advantages
+
 
     def learn(self):
+        state_arr, action_arr, old_prob_arr, vals_arr, reward_arr, dones_arr, batches = \
+            self.memory.generate_batches()
+
+        states = T.tensor(state_arr, dtype=T.float32).to(self.device)
+        actions = T.tensor(action_arr).to(self.device)
+        old_probs = T.tensor(old_prob_arr, dtype=T.float32).to(self.device)
+        values = T.tensor(np.append(vals_arr, 0.0), dtype=T.float32).to(self.device) 
+        rewards = T.tensor(reward_arr, dtype=T.float32).to(self.device)
+        dones = T.tensor(dones_arr, dtype=T.float32).to(self.device)
+
+        advantages = self.compute_gae(rewards, values, dones)
+        returns = advantages + values[:-1]
+
         for _ in range(self.n_epochs):
-            state_arr, action_arr, old_prob_arr, vals_arr,\
-            reward_arr, dones_arr, batches = \
-                    self.memory.generate_batches()
-
-            values = vals_arr
-            advantage = np.zeros(len(reward_arr), dtype=np.float32)
-
-            for t in range(len(reward_arr)-1):
-                discount = 1
-                a_t = 0
-                for k in range(t, len(reward_arr)-1):
-                    a_t += discount*(reward_arr[k] + self.gamma*values[k+1]*\
-                            (1-int(dones_arr[k])) - values[k])
-                    discount = discount * self.gamma * self.gae_lambda * (1 - int(dones_arr[k])) + int(dones_arr[k])
-                advantage[t] = a_t
-            advantage = T.tensor(advantage).to(self.device)
-
-            values = T.tensor(values).to(self.device)
             for batch in batches:
-                states = T.tensor(state_arr[batch], dtype=T.float).to(self.device)
-                old_probs = T.tensor(old_prob_arr[batch]).to(self.device)
-                actions = T.tensor(action_arr[batch]).to(self.device)
+                batch_states = states[batch]
+                batch_actions = actions[batch]
+                batch_old_probs = old_probs[batch]
+                batch_advantages = advantages[batch]
+                batch_returns = returns[batch]
 
-                dist = self.actor(states)
-                critic_value = self.critic(states)
+                dist = self.actor(batch_states)
+                with T.no_grad():
+                    critic_value = self.critic(batch_states).squeeze()
 
-                critic_value = T.squeeze(critic_value)
+                new_probs = dist.log_prob(batch_actions)
+                prob_ratio = new_probs.exp() / batch_old_probs.exp()
 
-                new_probs = dist.log_prob(actions)
-                prob_ratio = new_probs.exp() / old_probs.exp()
-                #prob_ratio = (new_probs - old_probs).exp()
-                weighted_probs = advantage[batch] * prob_ratio
-                weighted_clipped_probs = T.clamp(prob_ratio, 1-self.policy_clip,
-                        1+self.policy_clip)*advantage[batch]
-                actor_loss = -T.min(weighted_probs, weighted_clipped_probs).mean()
+                weighted_probs = batch_advantages * prob_ratio
+                clipped_probs = T.clamp(prob_ratio, 1 - self.policy_clip, 1 + self.policy_clip) * batch_advantages
+                actor_loss = -T.min(weighted_probs, clipped_probs).mean()
 
-                returns = advantage[batch] + values[batch]
-                critic_loss = (returns-critic_value)**2
-                critic_loss = critic_loss.mean()
+                critic_loss = mse_loss(critic_value, batch_returns)
+                total_loss = actor_loss + 0.5 * critic_loss
 
-                total_loss = actor_loss + 0.5*critic_loss
                 self.actor.optimizer.zero_grad()
                 self.critic.optimizer.zero_grad()
                 total_loss.backward()
                 self.actor.optimizer.step()
                 self.critic.optimizer.step()
 
-        self.memory.clear_memory()               
+        self.memory.clear_memory()
+        self.actor.optimizer.zero_grad()  
