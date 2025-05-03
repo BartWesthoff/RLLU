@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 
 
 class Trainer:
-    def __init__(self, train_fn, config):
+    def __init__(self, train_fn,config):
         """
         Initializes the Trainer with a train function and configuration.
 
@@ -24,7 +24,7 @@ class Trainer:
         """
         for run in range(self.config["NUM_RUNS"]):
             print(f"\nStarting Run {run + 1}")
-            episode_rewards, losses = self.train_fn(device=self.device)
+            episode_rewards, losses = self.train_fn(device=self.device,config=self.config)
             self.reward_list.append(episode_rewards)
             self.loss_list.append(losses)
 
