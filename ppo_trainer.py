@@ -2,11 +2,6 @@ import torch
 import numpy as np
 import matplotlib.pyplot as plt
 
-
-import torch
-import numpy as np
-import matplotlib.pyplot as plt
-
 class Trainer:
     def __init__(self, train_fn, config):
         """
